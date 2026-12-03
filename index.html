@@ -1,1 +1,516 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Дожми сегодня — приоритизация сделок</title>
+  <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-2: #22c55e;
+      --danger: #f97316;
+      --text: #e2e8f0;
+      --border: #334155;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 24px 16px 64px;
+    }
+    .wrap { max-width: 1080px; margin: 0 auto; }
+    h1 { font-size: clamp(1.6rem, 4vw, 2.2rem); margin: 0 0 8px; letter-spacing: -0.02em; }
+    .sub { color: var(--muted); margin: 0 0 28px; max-width: 760px; }
 
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px;
+      margin-bottom: 24px;
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      align-items: flex-end;
+    }
+    .field { display: flex; flex-direction: column; gap: 6px; min-width: 180px; }
+    .field label { font-size: 0.85rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    input[type="date"] {
+      background: #0b1220;
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 1rem;
+    }
+
+    .dropzone {
+      border: 2px dashed var(--border);
+      border-radius: 14px;
+      padding: 32px 20px;
+      text-align: center;
+      color: var(--muted);
+      cursor: pointer;
+      transition: border-color .2s, background .2s;
+      margin-top: 8px;
+    }
+    .dropzone.drag { border-color: var(--accent); background: #0b1220; }
+    .dropzone strong { color: var(--text); }
+    #fileInput { display: none; }
+
+    .status { margin-top: 12px; font-size: 0.9rem; color: var(--muted); min-height: 1.2em; }
+    .status.error { color: var(--danger); }
+
+    .top-list { display: flex; flex-direction: column; gap: 14px; }
+    .deal-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: 14px;
+      padding: 18px 20px;
+      display: grid;
+      grid-template-columns: auto 1fr auto;
+      gap: 16px;
+      align-items: start;
+    }
+    .deal-card .rank {
+      font-size: 1.6rem;
+      font-weight: 700;
+      color: var(--accent);
+      line-height: 1;
+      min-width: 36px;
+    }
+    .deal-card .main { min-width: 0; }
+    .deal-card .client { font-size: 1.15rem; font-weight: 600; margin: 0 0 4px; }
+    .deal-card .meta { color: var(--muted); font-size: 0.9rem; }
+    .deal-card .amount {
+      font-weight: 700;
+      font-size: 1.1rem;
+      white-space: nowrap;
+      text-align: right;
+    }
+    .deal-card .step {
+      grid-column: 1 / -1;
+      margin-top: 10px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      font-size: 0.98rem;
+    }
+    .step-label { color: var(--accent); font-weight: 600; }
+    .step-warning { color: var(--danger); font-weight: 600; }
+    .step-missing { color: var(--danger); }
+
+    .result-line {
+      margin-top: 20px;
+      padding: 16px 18px;
+      background: #0b1220;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      font-size: 1.05rem;
+    }
+    .result-line strong { color: var(--accent-2); }
+
+    .empty { color: var(--muted); text-align: center; padding: 28px 12px; }
+
+    @media (max-width: 640px) {
+      .deal-card { grid-template-columns: 1fr auto; }
+      .deal-card .rank { grid-row: 1 / 3; }
+      .deal-card .amount { text-align: right; }
+    }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Дожми сегодня</h1>
+  <p class="sub">
+    Загрузите CSV с листа «Сделки». Программа выберет пять сделок, которые сегодня
+    дадут наибольший результат, и покажет следующий шаг по каждой. Если шага нет —
+    скажет, каких данных не хватает.
+  </p>
+
+  <div class="panel">
+    <div class="controls">
+      <div class="field">
+        <label for="todayInput">Дата «Сегодня»</label>
+        <input type="date" id="todayInput">
+      </div>
+      <div class="field" style="flex:1; min-width: 260px;">
+        <label>Выгрузка сделок (CSV)</label>
+        <div class="dropzone" id="dropzone">
+          <strong>Перетащите CSV сюда</strong> или нажмите, чтобы выбрать файл.
+          <div style="font-size:0.85rem; margin-top:6px;">Кодировка UTF-8, разделитель — запятая.</div>
+        </div>
+        <input type="file" id="fileInput" accept=".csv,text/csv">
+      </div>
+    </div>
+    <div class="status" id="status"></div>
+  </div>
+
+  <div id="results"></div>
+</div>
+
+<script>
+(function () {
+  const todayInput = document.getElementById('todayInput');
+  const dropzone = document.getElementById('dropzone');
+  const fileInput = document.getElementById('fileInput');
+  const statusEl = document.getElementById('status');
+  const resultsEl = document.getElementById('results');
+
+  // ---------- утилиты ----------
+  const pad = n => String(n).padStart(2, '0');
+  const toISODate = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+  const today = new Date();
+  todayInput.value = toISODate(today);
+
+  function setStatus(text, isError = false) {
+    statusEl.textContent = text;
+    statusEl.classList.toggle('error', isError);
+  }
+
+  function parseNumber(value) {
+    if (value === null || value === undefined) return null;
+    if (typeof value === 'number') return isFinite(value) ? value : null;
+    const cleaned = String(value)
+      .replace(/\s/g, '')
+      .replace(/[^\d,.-]/g, '')
+      .replace(',', '.');
+    const n = Number(cleaned);
+    return isFinite(n) ? n : null;
+  }
+
+  function parseDate(value) {
+    if (!value) return null;
+    const s = String(value).trim();
+    if (!s) return null;
+    // Поддержка форматов YYYY-MM-DD, DD.MM.YYYY, DD/MM/YYYY
+    const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (iso) {
+      const d = new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
+      return isNaN(d) ? null : d;
+    }
+    const dotted = s.match(/^(\d{1,2})[./](\d{1,2})[./](\d{4})/);
+    if (dotted) {
+      const d = new Date(Number(dotted[3]), Number(dotted[2]) - 1, Number(dotted[1]));
+      return isNaN(d) ? null : d;
+    }
+    const d = new Date(s);
+    return isNaN(d) ? null : d;
+  }
+
+  function daysBetween(a, b) {
+    if (!a || !b) return null;
+    const ms = 24 * 60 * 60 * 1000;
+    return Math.round((a.getTime() - b.getTime()) / ms);
+  }
+
+  // ---------- нормализация заголовков ----------
+  function normalizeHeader(h) {
+    return String(h || '')
+      .toLowerCase()
+      .replace(/[^a-zа-яё0-9]+/g, '_')
+      .replace(/^_|_$/g, '');
+  }
+
+  function findKey(row, candidates) {
+    const keys = Object.keys(row);
+    for (const cand of candidates) {
+      const norm = normalizeHeader(cand);
+      const exact = keys.find(k => normalizeHeader(k) === norm);
+      if (exact) return exact;
+    }
+    // мягкий поиск по вхождению
+    for (const cand of candidates) {
+      const norm = normalizeHeader(cand);
+      const partial = keys.find(k => normalizeHeader(k).includes(norm));
+      if (partial) return partial;
+    }
+    return null;
+  }
+
+  // ---------- разбор строки CSV в объект сделки ----------
+  function buildDeal(row, todayDate) {
+    const idKey = findKey(row, ['номер', 'id', 'deal_id', 'deal id', 'сделка', '№']);
+    const clientKey = findKey(row, ['клиент', 'client', 'company', 'компания', 'customer', 'контрагент']);
+    const amountKey = findKey(row, ['сумма', 'amount', 'value', 'deal_value', 'стоимость', 'бюджет']);
+    const stageKey = findKey(row, ['стадия', 'stage', 'этап', 'status', 'статус']);
+    const closeDateKey = findKey(row, ['дата_закрытия', 'close_date', 'closedate', 'дата закрытия', 'плановая дата закрытия', 'expected_close']);
+    const nextStepKey = findKey(row, ['следующий_шаг', 'next_step', 'next step', 'шаг', 'задача']);
+    const nextStepDateKey = findKey(row, ['дата_следующего_шага', 'next_step_date', 'next step date', 'дата шага', 'дата задачи']);
+    const lastActivityKey = findKey(row, ['последняя_активность', 'last_activity', 'last activity', 'активность', 'дата последней активности']);
+    const probabilityKey = findKey(row, ['вероятность', 'probability', 'prob', 'win_probability']);
+
+    const amount = parseNumber(row[amountKey]);
+    const closeDate = parseDate(row[closeDateKey]);
+    const nextStepDate = parseDate(row[nextStepDateKey]);
+    const lastActivity = parseDate(row[lastActivityKey]);
+    const probability = parseNumber(row[probabilityKey]);
+
+    const id = idKey ? String(row[idKey]).trim() : '—';
+    const client = clientKey ? String(row[clientKey]).trim() : 'Клиент не указан';
+    const stage = stageKey ? String(row[stageKey]).trim() : '';
+    const nextStepText = nextStepKey ? String(row[nextStepKey]).trim() : '';
+
+    return {
+      id,
+      client,
+      amount,
+      stage,
+      closeDate,
+      nextStepText,
+      nextStepDate,
+      lastActivity,
+      probability,
+      raw: row,
+    };
+  }
+
+  // ---------- скоринг ----------
+  function stageScore(stage) {
+    const s = String(stage || '').toLowerCase();
+    if (/закрыт|контракт|подписан|оплачен|won|closed won/.test(s)) return 25;
+    if (/переговор|negotiat|предложен|proposal|офер/.test(s)) return 18;
+    if (/квалифик|qualif|демо|demo|презентац/.test(s)) return 12;
+    if (/нов|new|лид|lead|вход/.test(s)) return 6;
+    return 8; // неизвестная стадия — нейтрально
+  }
+
+  function urgencyScore(closeDate, todayDate) {
+    if (!closeDate) return 0;
+    const diff = daysBetween(closeDate, todayDate); // >0 — будущее, <0 — просрочено
+    if (diff === null) return 0;
+    if (diff < 0) return 20;      // просрочено — максимальная срочность
+    if (diff === 0) return 20;     // сегодня
+    if (diff === 1) return 18;     // завтра
+    if (diff <= 3) return 14;
+    if (diff <= 7) return 9;
+    if (diff <= 14) return 4;
+    return 0;
+  }
+
+  function activityScore(lastActivity, todayDate) {
+    if (!lastActivity) return 0;
+    const diff = daysBetween(todayDate, lastActivity); // сколько дней назад была активность
+    if (diff === null) return 0;
+    if (diff <= 1) return 15;
+    if (diff <= 3) return 12;
+    if (diff <= 7) return 7;
+    if (diff <= 14) return 3;
+    return 0;
+  }
+
+  function nextStepScore(nextStepDate, nextStepText, todayDate) {
+    const hasText = Boolean(nextStepText);
+    const hasDate = Boolean(nextStepDate);
+    if (!hasText && !hasDate) return 0;
+    if (hasDate) {
+      const diff = daysBetween(nextStepDate, todayDate);
+      if (diff !== null && diff <= 0) return 10; // сегодня или просрочен
+      if (diff === 1) return 8;
+      if (diff <= 3) return 5;
+      return 2;
+    }
+    // есть текст, но нет даты — небольшой балл, но в карточке будет предупреждение
+    return 3;
+  }
+
+  function computeScores(deals, todayDate) {
+    if (!deals.length) return [];
+    const maxAmount = Math.max(...deals.map(d => d.amount ?? 0), 0);
+
+    return deals.map(deal => {
+      const amountPart = maxAmount > 0 && deal.amount != null
+        ? (deal.amount / maxAmount) * 30
+        : 0;
+      const stagePart = stageScore(deal.stage);
+      const urgencyPart = urgencyScore(deal.closeDate, todayDate);
+      const activityPart = activityScore(deal.lastActivity, todayDate);
+      const nextStepPart = nextStepScore(deal.nextStepDate, deal.nextStepText, todayDate);
+
+      const total = amountPart + stagePart + urgencyPart + activityPart + nextStepPart;
+
+      return { ...deal, score: total };
+    });
+  }
+
+  // ---------- следующий шаг для карточки ----------
+  function describeNextStep(deal, todayDate) {
+    const hasText = Boolean(deal.nextStepText);
+    const hasDate = Boolean(deal.nextStepDate);
+
+    if (hasText && hasDate) {
+      const diff = daysBetween(deal.nextStepDate, todayDate);
+      const dateStr = deal.nextStepDate.toLocaleDateString('ru-RU');
+      if (diff !== null && diff < 0) {
+        return {
+          html: `<span class="step-label">Следующий шаг:</span> ${escapeHtml(deal.nextStepText)} <span class="step-warning">(просрочен: ${dateStr})</span>`,
+        };
+      }
+      if (diff === 0) {
+        return {
+          html: `<span class="step-label">Следующий шаг на сегодня:</span> ${escapeHtml(deal.nextStepText)}`,
+        };
+      }
+      return {
+        html: `<span class="step-label">Следующий шаг:</span> ${escapeHtml(deal.nextStepText)} <span class="meta">(${dateStr})</span>`,
+      };
+    }
+
+    if (hasText && !hasDate) {
+      return {
+        html: `<span class="step-label">Следующий шаг:</span> ${escapeHtml(deal.nextStepText)}. <span class="step-missing">Не хватает: дата следующего шага.</span>`,
+      };
+    }
+
+    if (!hasText && hasDate) {
+      return {
+        html: `<span class="step-label">Следующий шаг:</span> дата есть (${deal.nextStepDate.toLocaleDateString('ru-RU')}), <span class="step-missing">не хватает: описание шага.</span>`,
+      };
+    }
+
+    return {
+      html: `<span class="step-label">Следующий шаг:</span> <span class="step-missing">нет данных. Не хватает: описание следующего шага и дата следующего шага.</span>`,
+    };
+  }
+
+  function escapeHtml(s) {
+    return String(s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function formatMoney(n) {
+    if (n == null || isNaN(n)) return '—';
+    return n.toLocaleString('ru-RU', { maximumFractionDigits: 0 }) + ' ₽';
+  }
+
+  // ---------- рендер ----------
+  function render(results) {
+    if (!results.length) {
+      resultsEl.innerHTML = '<div class="panel empty">Загрузите CSV, чтобы увидеть приоритетные сделки.</div>';
+      return;
+    }
+
+    const top5 = results.slice(0, 5);
+    const ids = top5.map(d => d.id).join(', ');
+
+    const cards = top5.map((deal, i) => {
+      const step = describeNextStep(deal, currentTodayDate);
+      const stageLabel = deal.stage ? `Стадия: ${escapeHtml(deal.stage)}` : 'Стадия не указана';
+      return `
+        <div class="deal-card">
+          <div class="rank">${i + 1}</div>
+          <div class="main">
+            <p class="client">№ ${escapeHtml(deal.id)} — ${escapeHtml(deal.client)}</p>
+            <div class="meta">${stageLabel}</div>
+          </div>
+          <div class="amount">${formatMoney(deal.amount)}</div>
+          <div class="step">${step.html}</div>
+        </div>
+      `;
+    }).join('');
+
+    resultsEl.innerHTML = `
+      <div class="top-list">${cards}</div>
+      <div class="result-line">
+        Номера выбранных сделок: <strong>${escapeHtml(ids)}</strong>
+      </div>
+    `;
+  }
+
+  // ---------- состояние ----------
+  let currentDeals = [];
+  let currentTodayDate = new Date();
+
+  function refresh() {
+    const dateVal = todayInput.value;
+    if (dateVal) {
+      const [y, m, d] = dateVal.split('-').map(Number);
+      currentTodayDate = new Date(y, m - 1, d);
+    } else {
+      currentTodayDate = new Date();
+    }
+
+    if (!currentDeals.length) {
+      render([]);
+      return;
+    }
+
+    const scored = computeScores(currentDeals, currentTodayDate);
+    scored.sort((a, b) => b.score - a.score);
+    render(scored);
+    setStatus(`Обработано сделок: ${currentDeals.length}. Показаны 5 с наибольшим приоритетом.`);
+  }
+
+  // ---------- загрузка файла ----------
+  function handleFile(file) {
+    if (!file) return;
+    setStatus('Читаю файл…');
+    Papa.parse(file, {
+      header: true,
+      skipEmptyLines: 'greedy',
+      complete: (results) => {
+        if (results.errors.length) {
+          setStatus('Ошибка разбора CSV: ' + results.errors[0].message, true);
+          return;
+        }
+        const rows = results.data.filter(r => r && Object.values(r).some(v => String(v).trim() !== ''));
+        if (!rows.length) {
+          setStatus('В файле не найдено строк с данными.', true);
+          return;
+        }
+
+        try {
+          currentDeals = rows.map(row => buildDeal(row, currentTodayDate));
+        } catch (e) {
+          setStatus('Не удалось разобрать строки: ' + e.message, true);
+          return;
+        }
+
+        refresh();
+      },
+      error: (err) => {
+        setStatus('Не удалось прочитать файл: ' + err.message, true);
+      },
+    });
+  }
+
+  dropzone.addEventListener('click', () => fileInput.click());
+  dropzone.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    dropzone.classList.add('drag');
+  });
+  dropzone.addEventListener('dragleave', () => dropzone.classList.remove('drag'));
+  dropzone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dropzone.classList.remove('drag');
+    const file = e.dataTransfer.files[0];
+    if (file) handleFile(file);
+  });
+
+  fileInput.addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    if (file) handleFile(file);
+  });
+
+  todayInput.addEventListener('change', refresh);
+
+  // начальный рендер
+  render([]);
+})();
+</script>
+</body>
+</html>
