@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Дожми сегодня — приоритизация сделок</title>
-  <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <style>
     :root {
       --bg: #0f172a;
@@ -133,7 +133,7 @@
 <div class="wrap">
   <h1>Дожми сегодня</h1>
   <p class="sub">
-    Загрузите CSV с листа «Сделки». Программа выберет пять сделок, которые сегодня
+    Загрузите выгрузку сделок. Программа выберет пять сделок, которые сегодня
     дадут наибольший результат, и покажет следующий шаг по каждой. Если шага нет —
     скажет, каких данных не хватает.
   </p>
@@ -145,12 +145,15 @@
         <input type="date" id="todayInput">
       </div>
       <div class="field" style="flex:1; min-width: 260px;">
-        <label>Выгрузка сделок (CSV)</label>
+        <label>Выгрузка сделок</label>
         <div class="dropzone" id="dropzone">
-          <strong>Перетащите CSV сюда</strong> или нажмите, чтобы выбрать файл.
-          <div style="font-size:0.85rem; margin-top:6px;">Кодировка UTF-8, разделитель — запятая.</div>
+          <strong>Перетащите файл сюда</strong> или нажмите, чтобы выбрать.
+          <div style="font-size:0.85rem; margin-top:6px;">
+            Поддерживаются форматы: CSV, TSV, XLSX, XLS, XLSM, XLSB, ODS, XML, HTML.
+          </div>
         </div>
-        <input type="file" id="fileInput" accept=".csv,text/csv">
+        <input type="file" id="fileInput"
+          accept=".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.xml,.html,.htm,text/csv,text/tab-separated-values,text/xml,text/html,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.oasis.opendocument.spreadsheet">
       </div>
     </div>
     <div class="status" id="status"></div>
@@ -182,6 +185,7 @@
   function parseNumber(value) {
     if (value === null || value === undefined) return null;
     if (typeof value === 'number') return isFinite(value) ? value : null;
+    if (value instanceof Date) return null;
     const cleaned = String(value)
       .replace(/\s/g, '')
       .replace(/[^\d,.-]/g, '')
@@ -192,9 +196,9 @@
 
   function parseDate(value) {
     if (!value) return null;
+    if (value instanceof Date) return isNaN(value.getTime()) ? null : value;
     const s = String(value).trim();
     if (!s) return null;
-    // Поддержка форматов YYYY-MM-DD, DD.MM.YYYY, DD/MM/YYYY
     const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
     if (iso) {
       const d = new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
@@ -230,7 +234,6 @@
       const exact = keys.find(k => normalizeHeader(k) === norm);
       if (exact) return exact;
     }
-    // мягкий поиск по вхождению
     for (const cand of candidates) {
       const norm = normalizeHeader(cand);
       const partial = keys.find(k => normalizeHeader(k).includes(norm));
@@ -239,8 +242,8 @@
     return null;
   }
 
-  // ---------- разбор строки CSV в объект сделки ----------
-  function buildDeal(row, todayDate) {
+  // ---------- разбор строки в объект сделки ----------
+  function buildDeal(row) {
     const idKey = findKey(row, ['номер', 'id', 'deal_id', 'deal id', 'сделка', '№']);
     const clientKey = findKey(row, ['клиент', 'client', 'company', 'компания', 'customer', 'контрагент']);
     const amountKey = findKey(row, ['сумма', 'amount', 'value', 'deal_value', 'стоимость', 'бюджет']);
@@ -251,11 +254,11 @@
     const lastActivityKey = findKey(row, ['последняя_активность', 'last_activity', 'last activity', 'активность', 'дата последней активности']);
     const probabilityKey = findKey(row, ['вероятность', 'probability', 'prob', 'win_probability']);
 
-    const amount = parseNumber(row[amountKey]);
-    const closeDate = parseDate(row[closeDateKey]);
-    const nextStepDate = parseDate(row[nextStepDateKey]);
-    const lastActivity = parseDate(row[lastActivityKey]);
-    const probability = parseNumber(row[probabilityKey]);
+    const amount = amountKey ? parseNumber(row[amountKey]) : null;
+    const closeDate = closeDateKey ? parseDate(row[closeDateKey]) : null;
+    const nextStepDate = nextStepDateKey ? parseDate(row[nextStepDateKey]) : null;
+    const lastActivity = lastActivityKey ? parseDate(row[lastActivityKey]) : null;
+    const probability = probabilityKey ? parseNumber(row[probabilityKey]) : null;
 
     const id = idKey ? String(row[idKey]).trim() : '—';
     const client = clientKey ? String(row[clientKey]).trim() : 'Клиент не указан';
@@ -283,16 +286,16 @@
     if (/переговор|negotiat|предложен|proposal|офер/.test(s)) return 18;
     if (/квалифик|qualif|демо|demo|презентац/.test(s)) return 12;
     if (/нов|new|лид|lead|вход/.test(s)) return 6;
-    return 8; // неизвестная стадия — нейтрально
+    return 8;
   }
 
   function urgencyScore(closeDate, todayDate) {
     if (!closeDate) return 0;
-    const diff = daysBetween(closeDate, todayDate); // >0 — будущее, <0 — просрочено
+    const diff = daysBetween(closeDate, todayDate);
     if (diff === null) return 0;
-    if (diff < 0) return 20;      // просрочено — максимальная срочность
-    if (diff === 0) return 20;     // сегодня
-    if (diff === 1) return 18;     // завтра
+    if (diff < 0) return 20;
+    if (diff === 0) return 20;
+    if (diff === 1) return 18;
     if (diff <= 3) return 14;
     if (diff <= 7) return 9;
     if (diff <= 14) return 4;
@@ -301,7 +304,7 @@
 
   function activityScore(lastActivity, todayDate) {
     if (!lastActivity) return 0;
-    const diff = daysBetween(todayDate, lastActivity); // сколько дней назад была активность
+    const diff = daysBetween(todayDate, lastActivity);
     if (diff === null) return 0;
     if (diff <= 1) return 15;
     if (diff <= 3) return 12;
@@ -316,12 +319,11 @@
     if (!hasText && !hasDate) return 0;
     if (hasDate) {
       const diff = daysBetween(nextStepDate, todayDate);
-      if (diff !== null && diff <= 0) return 10; // сегодня или просрочен
+      if (diff !== null && diff <= 0) return 10;
       if (diff === 1) return 8;
       if (diff <= 3) return 5;
       return 2;
     }
-    // есть текст, но нет даты — небольшой балл, но в карточке будет предупреждение
     return 3;
   }
 
@@ -339,7 +341,6 @@
       const nextStepPart = nextStepScore(deal.nextStepDate, deal.nextStepText, todayDate);
 
       const total = amountPart + stagePart + urgencyPart + activityPart + nextStepPart;
-
       return { ...deal, score: total };
     });
   }
@@ -400,7 +401,7 @@
   // ---------- рендер ----------
   function render(results) {
     if (!results.length) {
-      resultsEl.innerHTML = '<div class="panel empty">Загрузите CSV, чтобы увидеть приоритетные сделки.</div>';
+      resultsEl.innerHTML = '<div class="panel empty">Загрузите файл, чтобы увидеть приоритетные сделки.</div>';
       return;
     }
 
@@ -455,39 +456,119 @@
     setStatus(`Обработано сделок: ${currentDeals.length}. Показаны 5 с наибольшим приоритетом.`);
   }
 
-  // ---------- загрузка файла ----------
-  function handleFile(file) {
-    if (!file) return;
-    setStatus('Читаю файл…');
-    Papa.parse(file, {
-      header: true,
-      skipEmptyLines: 'greedy',
-      complete: (results) => {
-        if (results.errors.length) {
-          setStatus('Ошибка разбора CSV: ' + results.errors[0].message, true);
-          return;
-        }
-        const rows = results.data.filter(r => r && Object.values(r).some(v => String(v).trim() !== ''));
-        if (!rows.length) {
-          setStatus('В файле не найдено строк с данными.', true);
-          return;
-        }
+  // ---------- парсинг файла через SheetJS ----------
+  function extractRowsFromWorkbook(wb) {
+    if (!wb || !wb.SheetNames.length) {
+      throw new Error('в файле нет листов с данными');
+    }
+    let sheetName = wb.SheetNames[0];
+    const preferred = wb.SheetNames.find(n => /сделк|deal/i.test(n));
+    if (preferred) sheetName = preferred;
+    const ws = wb.Sheets[sheetName];
 
-        try {
-          currentDeals = rows.map(row => buildDeal(row, currentTodayDate));
-        } catch (e) {
-          setStatus('Не удалось разобрать строки: ' + e.message, true);
-          return;
-        }
+    // Пробуем как объекты (первая строка = заголовки)
+    let rows = XLSX.utils.sheet_to_json(ws, { defval: '', raw: true, blankrows: false });
 
-        refresh();
-      },
-      error: (err) => {
-        setStatus('Не удалось прочитать файл: ' + err.message, true);
-      },
-    });
+    const headerLooksRight = rows.length && Object.keys(rows[0]).some(k =>
+      /номер|id|клиент|client|сумма|amount|стадия|stage|close|шаг|step/i.test(k)
+    );
+
+    if (!headerLooksRight) {
+      // Возможно, заголовков нет — читаем как AoA и создаём свои заголовки
+      const aoa = XLSX.utils.sheet_to_json(ws, { defval: '', raw: true, header: 1, blankrows: false });
+      if (!aoa.length) return [];
+      const headerRow = aoa[0];
+      const hasTextHeader = headerRow.some(c =>
+        c && /номер|id|клиент|client|сумма|amount|стадия|stage|close|шаг|step/i.test(String(c))
+      );
+      if (hasTextHeader) {
+        // уже обрабатывается выше — попадём сюда только если ключи не совпали по regex
+      }
+      const headers = headerRow.map((h, i) => {
+        const s = String(h == null ? '' : h).trim();
+        return s || ('col_' + i);
+      });
+      const dataRows = hasTextHeader ? aoa.slice(1) : aoa;
+      rows = dataRows.map(arr => {
+        const obj = {};
+        headers.forEach((h, i) => { obj[h] = arr[i] == null ? '' : arr[i]; });
+        return obj;
+      });
+    }
+    return rows;
   }
 
+  function handleFile(file) {
+    if (!file) return;
+    setStatus('Читаю файл: ' + file.name + '…');
+
+    const name = (file.name || '').toLowerCase();
+    const type = (file.type || '').toLowerCase();
+    const isText = type.startsWith('text/') || /\.(csv|tsv|txt|xml|html?)$/i.test(name);
+
+    const reader = new FileReader();
+
+    reader.onerror = () => setStatus('Не удалось прочитать файл.', true);
+
+    reader.onload = (e) => {
+      let wb;
+      try {
+        if (isText) {
+          const text = typeof e.target.result === 'string'
+            ? e.target.result
+            : new TextDecoder('utf-8').decode(e.target.result);
+          wb = XLSX.read(text, {
+            type: 'string',
+            cellDates: true,
+            raw: false,
+            codepage: 65001,
+          });
+        } else {
+          const bytes = new Uint8Array(e.target.result);
+          wb = XLSX.read(bytes, {
+            type: 'array',
+            cellDates: true,
+            raw: true,
+            codepage: 65001,
+          });
+        }
+      } catch (err) {
+        setStatus('Не удалось разобрать файл: ' + (err && err.message ? err.message : err), true);
+        return;
+      }
+
+      let rows;
+      try {
+        rows = extractRowsFromWorkbook(wb);
+      } catch (err) {
+        setStatus('Ошибка чтения таблицы: ' + (err && err.message ? err.message : err), true);
+        return;
+      }
+
+      rows = rows.filter(r => r && Object.values(r).some(v => String(v).trim() !== ''));
+      if (!rows.length) {
+        setStatus('В файле не найдено строк с данными.', true);
+        return;
+      }
+
+      try {
+        currentDeals = rows.map(row => buildDeal(row));
+      } catch (err) {
+        setStatus('Не удалось разобрать строки: ' + (err && err.message ? err.message : err), true);
+        return;
+      }
+
+      refresh();
+    };
+
+    if (isText) {
+      reader.readAsText(file, 'UTF-8');
+    } else {
+      reader.readAsArrayBuffer(file);
+    }
+  }
+
+  // ---------- события ----------
   dropzone.addEventListener('click', () => fileInput.click());
   dropzone.addEventListener('dragover', (e) => {
     e.preventDefault();
@@ -497,18 +578,17 @@
   dropzone.addEventListener('drop', (e) => {
     e.preventDefault();
     dropzone.classList.remove('drag');
-    const file = e.dataTransfer.files[0];
+    const file = e.dataTransfer.files && e.dataTransfer.files[0];
     if (file) handleFile(file);
   });
 
   fileInput.addEventListener('change', (e) => {
-    const file = e.target.files[0];
+    const file = e.target.files && e.target.files[0];
     if (file) handleFile(file);
   });
 
   todayInput.addEventListener('change', refresh);
 
-  // начальный рендер
   render([]);
 })();
 </script>
